@@ -115,4 +115,4 @@ can replace the npz without touching the app.
 
 ## Author
 
-Helio Mubarac — TCC, Universidade de São Paulo.
+Helio Munhoz Buba
