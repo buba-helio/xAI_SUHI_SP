@@ -71,6 +71,17 @@ PRIORITY_COLORS    = {"High": "#c0392b", "Medium": "#e67e22",
 PRIORITY_FIELDS    = ["CD_SETOR", "priority", "LST_max",
                       "UHI_pixels", "vuln_demo_50", "vuln_econ_50"]
 
+# The grey "None" class is 65% of the sectors and carries no information the
+# LST overlay does not already show, yet it dominates the payload: sending all
+# 27 k polygons inlines ~54 MB of GeoJSON into the map component on every
+# rerun, which is what pushed a 1 GB free-tier container over its memory limit
+# (the app died with an abnormal WebSocket closure while idle). The class is
+# still counted in the legend, it is just not drawn.
+PRIORITY_HIDDEN_GEOMETRY = ("None",)
+# ~3 m snap: shared borders stay identical (no slivers) and the vertex count
+# drops sharply without changing what is visible at city scale.
+PRIORITY_SNAP_DEG = 3e-5
+
 # Sector outlines are drawn only from this zoom on. The ~27 k polygons are
 # always present.
 SECTOR_STROKE_MIN_ZOOM = 15
@@ -286,8 +297,12 @@ def load_priority_layer(_mtime: float):
     gdf["LST_max"] = gdf["LST_max"].round(1).fillna(-999)  # NaN is invalid JSON
     gdf["CD_SETOR"] = gdf["CD_SETOR"].astype(str)
 
-    # Snap to a ~1 m grid: shared borders stay identical
-    gdf["geometry"] = shapely.set_precision(gdf.geometry.values, grid_size=1e-5)
+    # Counts above cover every sector; only the meaningful classes are drawn.
+    gdf = gdf[~gdf["priority"].isin(PRIORITY_HIDDEN_GEOMETRY)].copy()
+
+    # Snap to a grid: shared borders stay identical, so no gaps or slivers.
+    gdf["geometry"] = shapely.set_precision(gdf.geometry.values,
+                                            grid_size=PRIORITY_SNAP_DEG)
     gdf = gdf[~gdf.geometry.is_empty]
 
     out["geojson"] = gdf.to_json(drop_id=True)
@@ -481,6 +496,9 @@ else:
         ),
         unsafe_allow_html=True,
     )
+    st.sidebar.caption(
+        "“None” sectors are counted but not drawn — omitting their geometry "
+        "keeps the map payload inside the free tier's memory budget.")
 
 
 
