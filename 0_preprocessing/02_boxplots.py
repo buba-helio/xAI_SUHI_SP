@@ -1,18 +1,18 @@
 # -*- coding: utf-8 -*-
 """
-01b_eda_boxplots.py — TCC UHI São Paulo
-========================================
-Análise exploratória dos rasters de entrada. Gera uma grade 3×5 com
-thumbnail do raster completo (contorno de SP) + boxplot normalizado
-comparando todos os pixels vs apenas município de São Paulo.
+02_boxplots.py — UHI São Paulo
+=====================================
+Exploratory analysis of input rasters. Generates a 4×3 grid (A4) with
+thumbnail of the full raster (SP boundary) + normalized boxplot
+comparing all pixels vs São Paulo municipality only.
 
-Execute após 01a_preflight_check.py confirmar que todos os arquivos
-estão presentes e alinhados.
+Run after 01_preflight_check.py confirms all files are
+present and aligned.
 
-Saída → outputs/preflight_raster_boxplot_grid.png
+Output → outputs/0_preprocessing/preflight_raster_boxplot_grid.png
 
 Author : Helio
-Project: Detecção e Tipologia de Ilhas de Calor Urbanas — São Paulo
+Project: Detection and Typology of Urban Heat Islands — São Paulo
 """
 
 import sys
@@ -35,13 +35,19 @@ from rasterio.transform import rowcol
 
 from config import (
     RASTER_FILES, TARGET, BOUNDARY_PATH, OUTPUT_DIR,
-    RESAMPLING_METHODS, LABELS_PT, LABELS_PT_SHORT
+    RESAMPLING_METHODS, LABELS, LABELS_SHORT
 )
+
+# Windows consoles often default to a legacy code page that cannot encode the
+# ✓ glyphs printed below — force UTF-8 and degrade instead of raising
+# UnicodeEncodeError.
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 #%% 1) Load all rasters
 
 print("\n" + "="*65)
-print("EDA — Boxplots + Thumbnails — TCC UHI São Paulo")
+print("Exploratory Data Analysis — Boxplots + Thumbnails — UHI São Paulo")
 print("="*65)
 
 raster_data = {}   # {name: (array, nodata)}
@@ -52,7 +58,7 @@ with rasterio.open(RASTER_FILES[TARGET]) as ref:
     ref_shape     = (ref.height, ref.width)
     ref_nodata    = ref.nodata
 
-print("\nCarregando rasters...")
+print("\nLoading rasters...")
 for name, path in RASTER_FILES.items():
     with rasterio.open(path) as src:
         arr = src.read(1).astype("float32")
@@ -62,7 +68,7 @@ for name, path in RASTER_FILES.items():
 
 #%% 2) Load SP boundary + build mask
 
-print("\nCarregando limite municipal...")
+print("\nLoading municipal boundary...")
 boundary = gpd.read_file(BOUNDARY_PATH, encoding="latin1")
 if boundary.crs.to_epsg() != ref_crs.to_epsg():
     boundary = boundary.to_crs(ref_crs)
@@ -72,7 +78,7 @@ sp_mask = _rasterize(
     out_shape=ref_shape, transform=ref_transform,
     fill=0, dtype="uint8", all_touched=False
 ).astype(bool)
-print(f"  SP mask: {sp_mask.sum():,} pixels dentro do município")
+print(f"  SP mask: {sp_mask.sum():,} pixels inside the municipality")
 
 #%% 3) Plot — grade 3×5 thumbnail + boxplot
 
@@ -84,22 +90,17 @@ CMAPS = {
     "DEM":                "terrain",
     "Slope":              "YlOrRd",
     "CosAspect":          "coolwarm",
-    "NDVI":               "RdYlGn",
-    "NDVI_spatial_std":   "PuRd",
     "MNDWI":              "Blues",
     "Albedo":             "gray",
-    "Emissivity":         "plasma",
-    "NDBI":               "RdYlGn_r",
-    "Imperviousness":     "Oranges",
-    "NDMI":               "BrBG",
-    "GHSL_BuiltUpVolume": "Reds",
-    "GHSL_population":    "YlOrRd",
-    "LST_Range":          "RdPu",
+    "BuildUpHeight":      "Reds",
+    "TreeCanopyCover":    "Greens",
+    "BuiltUpSurface":     "OrRd",
+    "NonTreeVegCover":    "YlGn",
 }
 
 
 def boundary_to_pixel_lines(boundary_gdf, transform):
-    """Converte geometrias do boundary para coordenadas de pixel."""
+    """Convert boundary geometries to pixel coordinates."""
     lines = []
     for geom in boundary_gdf.geometry:
         if geom.geom_type == "Polygon":
@@ -123,33 +124,36 @@ def plot_raster_boxplot_grid(raster_data, boundary_gdf, transform,
     var_names     = list(raster_data.keys())
     boundary_lines = boundary_to_pixel_lines(boundary_gdf, transform)
 
-    # Retrato: 160mm × 247mm
-    fig = plt.figure(figsize=(6.30, 9.72))
+    # 4×3 grid — height auto-fits content
+    fig = plt.figure(figsize=(8.27, 9.5))
 
     outer = gridspec.GridSpec(
-        5, 3,
+        4, 3,
         figure=fig,
-        hspace=0.52,
+        hspace=0.25,
         wspace=0.12,
         left=0.02, right=0.98,
-        top=0.94, bottom=0.05
+        top=0.945, bottom=0.04
     )
 
     for idx, var in enumerate(var_names):
-        if idx >= 15:
+        if idx >= 12:
             break
 
         row = idx // 3
         col = idx % 3
 
         inner = gridspec.GridSpecFromSubplotSpec(
-            1, 2,
+            2, 2,
             subplot_spec=outer[row, col],
-            wspace=0.03,
+            hspace=0.02, wspace=0.03,
+            height_ratios=[10, 1],
             width_ratios=[2, 1]
         )
-        ax_img = fig.add_subplot(inner[0])
-        ax_box = fig.add_subplot(inner[1])
+        ax_img = fig.add_subplot(inner[0, 0])
+        ax_box = fig.add_subplot(inner[0, 1])
+        cbar_ax = fig.add_subplot(inner[1, 0])
+        # inner[1, 1] is left empty — matches colorbar height, keeps alignment
 
         arr, nd = raster_data[var]
 
@@ -167,7 +171,7 @@ def plot_raster_boxplot_grid(raster_data, boundary_gdf, transform,
 
         im = ax_img.imshow(display, cmap=CMAPS.get(var, "viridis"),
                            vmin=vmin, vmax=vmax,
-                           interpolation="nearest", aspect="auto")
+                           interpolation="nearest", aspect="equal")
 
         for px_cols, px_rows in boundary_lines:
             ax_img.plot(px_cols, px_rows, color="black",
@@ -177,15 +181,14 @@ def plot_raster_boxplot_grid(raster_data, boundary_gdf, transform,
         for spine in ax_img.spines.values():
             spine.set_linewidth(0.3)
 
-        # Colorbar horizontal abaixo do thumbnail
-        cbar_ax = ax_img.inset_axes([0.0, -0.10, 1.0, 0.07])
+        # ── Colorbar below thumbnail ─────────────────────────────────────
         cb = fig.colorbar(im, cax=cbar_ax, orientation="horizontal")
         cb.ax.tick_params(labelsize=4, length=2, pad=1)
         cb.outline.set_linewidth(0.3)
         cb.set_ticks([vmin, vmax])
         cb.set_ticklabels([f"{vmin:.2g}", f"{vmax:.2g}"])
 
-        # ── Boxplot normalizado ───────────────────────────────────────────
+        # ── Normalized boxplot ───────────────────────────────────────────
         valid_all = arr[~np.isnan(arr)]
         if nd is not None:
             if np.issubdtype(arr.dtype, np.floating):
@@ -223,7 +226,7 @@ def plot_raster_boxplot_grid(raster_data, boundary_gdf, transform,
             capprops=dict(linewidth=0.6),
             flierprops=dict(marker="o", markersize=0.6,
                             markerfacecolor="gray",
-                            markeredgecolor="none",
+                            markeredgecolor="gray",
                             linewidth=0.0),
         )
         bp["boxes"][0].set(facecolor="steelblue", alpha=0.55)
@@ -241,8 +244,8 @@ def plot_raster_boxplot_grid(raster_data, boundary_gdf, transform,
         for spine in ax_box.spines.values():
             spine.set_linewidth(0.3)
 
-        # ── Label acima da célula ─────────────────────────────────────────
-        label   = LABELS_PT.get(var, var)
+        # ── Label above cell ─────────────────────────────────────────
+        label   = LABELS.get(var, var)
         wrapped = "\n".join(textwrap.wrap(label, width=36))
         ss_pos  = outer[row, col].get_position(fig)
         fig.text(
@@ -253,27 +256,28 @@ def plot_raster_boxplot_grid(raster_data, boundary_gdf, transform,
             fontsize=6, fontweight="bold",
         )
 
-    # ── Legenda global ────────────────────────────────────────────────────
+    # ── Global legend ────────────────────────────────────────────────────
     fig.legend(handles=[
-        _Patch(facecolor="steelblue",  alpha=0.55, label="Todos os pixels"),
+        _Patch(facecolor="steelblue",  alpha=0.55, label="All pixels"),
         _Patch(facecolor="darkorange", alpha=0.65, label="São Paulo"),
-    ], loc="lower center", ncol=2, fontsize=6.5,
-       frameon=True, bbox_to_anchor=(0.5, 0.0))
+    ], loc="lower right", ncol=2, fontsize=6.5,
+       frameon=True, bbox_to_anchor=(0.98, 0.0))
 
-    plt.suptitle(title, fontweight="bold", fontsize=8, y=0.97)
+    plt.suptitle(title, fontweight="bold", fontsize=9, y=0.985)
     plt.savefig(savepath, dpi=300, bbox_inches="tight")
     plt.show()
     plt.close()
-    print(f"\n  Salvo: {savepath}")
+    print(f"\n  Saved: {savepath}")
 
 
-print("\nGerando grade raster + boxplot...")
+print("\nGenerating raster grid + boxplot...")
+(OUTPUT_DIR / "0_preprocessing").mkdir(parents=True, exist_ok=True)
 plot_raster_boxplot_grid(
     raster_data,
     boundary_gdf=boundary,
     transform=ref_transform,
     sp_mask=sp_mask,
-    title="Variáveis preditoras — thumbnail e boxplot normalizado "
-          "(todos os pixels vs São Paulo)",
-    savepath=OUTPUT_DIR / "1_coleta_preprocessamento" / "preflight_raster_boxplot_grid.png"
+    title="Predictor Variables — Thumbnail + Normalized Boxplot "
+          "(All pixels vs São Paulo)",
+    savepath=OUTPUT_DIR / "0_preprocessing" / "preflight_raster_boxplot_grid.png"
 )

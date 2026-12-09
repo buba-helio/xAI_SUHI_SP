@@ -1,0 +1,29 @@
+# xAI and Surface Urban Heat Islands in São Paulo
+# Pinned to the versions the reference run was produced with (Python 3.12).
+# Pickles (rf_model.pkl, checkpoint_step4.pkl) are version-sensitive: do not
+# bump scikit-learn / numpy without regenerating the model artifacts.
+
+# --- app ---
+streamlit==1.67.0
+streamlit-folium==0.27.4
+folium==0.20.0
+
+# --- numerics / plotting ---
+numpy==2.0.2
+pandas==2.2.3
+scipy==1.15.1
+matplotlib==3.9.2
+pillow==11.0.0
+
+# --- geospatial ---
+shapely==2.0.6
+pyproj==3.7.0
+pyogrio==0.10.0
+pyarrow==26.0.1
+geopandas==1.0.1
+rasterio==1.4.2
+
+# --- modelling / explainability ---
+scikit-learn==1.6.1
+shap==0.46.0
+statsmodels==0.14.6

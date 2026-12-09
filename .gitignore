@@ -16,3 +16,10 @@ data/
 __pycache__/ 
 *.pyc 
 *.pyc 
+
+# Local environment and tooling (machine-specific, never published)
+.venv/ 
+.vscode/ 
+.claude/ 
+tmp_meta.txt 
+*.code-workspace 
