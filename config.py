@@ -60,6 +60,16 @@ ACTIONABLE_PREDICTORS = [f for f in MODEL_PREDICTORS if f not in TOPO_FEATURES]
 MODEL_NAME  = "AllPredictors"
 MODEL_LABEL = f"Full model ({len(MODEL_PREDICTORS)} predictors)"
 
+# ── Forest size ──────────────────────────────────────────────────────────────
+# 300 estimators is the research model: every number in the thesis comes from
+# it. The Streamlit explorer ships a lighter cut of the SAME trees (they are
+# not retrained, so predictions stay comparable) because the deployed free tier
+# only has ~1 GB of RAM, and the 300-tree forest alone needs ~2.1 GB resident.
+# Measured cost of the cut: R² 0.8871 vs 0.8878, mean |Δpred| 0.087 °C.
+# Leave both at 300 to reproduce the published results.
+RF_N_ESTIMATORS_RESEARCH  = 300
+RF_N_ESTIMATORS_STREAMLIT = 50
+
 # Physical domains used to collapse the predictors into interpretable
 # dimensions. SHAP is additive, so a dimension's SHAP is the sum of its
 # members' SHAP: still in °C, and the groups still add up to the pixel's total

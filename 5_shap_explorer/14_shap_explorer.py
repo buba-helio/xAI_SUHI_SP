@@ -34,7 +34,8 @@ import io, time
 
 from config import (OUTPUT_DIR, BOUNDARY_PATH, LABELS_SHORT, RASTER_FILES,
                     TARGET, SEED, MODEL_NAME, ZONING_PATH, URBAN_FIELD,
-                    URBAN_VALUE)
+                    URBAN_VALUE, RF_N_ESTIMATORS_RESEARCH,
+                    RF_N_ESTIMATORS_STREAMLIT)
 
 st.set_page_config(layout="wide",
                    page_title="xAI & SUHI — São Paulo | SHAP Explorer")
@@ -330,15 +331,16 @@ def load_core():
     }
 
 @st.cache_resource
-def load_rasters():
-    """Carrega os rasters de features do checkpoint (cache, ~2GB RAM)."""
-    import pickle
-    RF_DIR = OUTPUT_DIR / "2_random_forest"
-    with open(RF_DIR / "checkpoint_step4.pkl", "rb") as f:
-        ck = pickle.load(f)
-    rasters = ck["rasters"]
-    # Convert to float32 to save RAM
-    return {k: v.astype("float32") for k, v in rasters.items()}
+def load_features():
+    """Feature values at the explained pixels, aligned to `coords`.
+
+    Written by 6_deploy/build_streamlit_artifacts.py. This replaces the 420 MB
+    raster checkpoint: the area panel and the slider ranges only ever needed
+    the values *at the explained pixels*, never the full rasters, so a 27 MB
+    matrix does the same job and lets the app run on a free tier.
+    """
+    with np.load(FEATURES_URBAN_NPY) as d:
+        return d["X"]
 
 @st.cache_resource
 def load_boundaries():
@@ -360,33 +362,54 @@ n_features, base_val = core["n_features"], core["base_val"]
 rows_full, cols_full = core["rows_full"], core["cols_full"]
 boundary, urban_zones = load_boundaries()
 
-# Rasters loaded on demand (~2 GB the first time, then cached)
+# Raster-derived feature matrix, loaded on demand (~27 MB, then cached)
 rasters = None  # lazy load
 
 # ── RF model + SHAP explainer (used by the waterfalls) ──────────────────────
 MODEL_DIR = OUTPUT_DIR / "2_random_forest" / MODEL_NAME
 RF_MODEL_PATH = MODEL_DIR / "rf_model.pkl"
 FEATURE_STATS_NPY = SHAP_DIR / "feature_stats.npy"
+FEATURES_URBAN_NPY = SHAP_DIR / "features_urban.npz"
+
+# Deployed forest: RF_N_ESTIMATORS_STREAMLIT trees, a subset of the research
+# forest (see config.py). .xz because the plain pickle exceeds GitHub's 100 MiB
+# per-file cap.
+RF_MODEL_LIGHT = MODEL_DIR / f"rf_model_{RF_N_ESTIMATORS_STREAMLIT}.pkl"
+RF_MODEL_LIGHT_XZ = MODEL_DIR / f"rf_model_{RF_N_ESTIMATORS_STREAMLIT}.pkl.xz"
 
 
 @st.cache_resource
 def load_rf_model():
+    """The forest behind the what-if panel and the waterfalls.
+
+    The research runs use RF_N_ESTIMATORS_RESEARCH trees, but that forest needs
+    ~2.1 GB resident — more than a free-tier deploy has. The shipped forest is
+    the first RF_N_ESTIMATORS_STREAMLIT trees of the very same research model
+    (not a refit), so a pixel's prediction stays within ~0.09 °C of it.
+    """
+    import lzma
     import pickle
+    if RF_MODEL_LIGHT.exists():
+        with open(RF_MODEL_LIGHT, "rb") as f:
+            return pickle.load(f)
+    if RF_MODEL_LIGHT_XZ.exists():
+        with open(RF_MODEL_LIGHT_XZ, "rb") as f:
+            return pickle.loads(lzma.decompress(f.read()))
     with open(RF_MODEL_PATH, "rb") as f:
         return pickle.load(f)
 
 
-@st.cache_resource
-def load_explainer():
-    """TreeExplainer for the same model.
+def shap_waterfall(x_row):
+    """Waterfall for ONE observation. Returns (fig, Explanation).
+
+    The explainer is built and discarded per call on purpose. A TreeExplainer
+    over this forest holds ~340 MB (shap pads its arrays to max_nodes x
+    n_trees), so caching one alongside the model would push a free-tier deploy
+    past its memory ceiling for the sake of ~1 s per interaction.
     """
+    import gc
     import shap
-    return shap.TreeExplainer(load_rf_model())
-
-
-def shap_waterfall(x_row, explainer):
-    """Waterfall for ONE observation. Returns (fig, Explanation)."""
-    import shap
+    explainer = shap.TreeExplainer(load_rf_model())
     X = np.asarray(x_row, dtype="float32").reshape(1, -1)
     sv = np.asarray(explainer.shap_values(X))[0]
     expl = shap.Explanation(
@@ -395,6 +418,8 @@ def shap_waterfall(x_row, explainer):
         data=X[0],
         feature_names=list(labels),
     )
+    del explainer
+    gc.collect()
     fig = plt.figure(figsize=(7.8, 3.9))
     shap.plots.waterfall(expl, max_display=n_features, show=False)
     return plt.gcf(), expl
@@ -624,12 +649,8 @@ else:
 
         # Mean of raw features over ALL pixels in the area (same pixels as the
         # SHAP means below, so the two columns describe the same set).
-        if rasters is None:
-            with st.spinner("Loading rasters..."):
-                rasters = load_rasters()
-        X_in = np.column_stack(
-            [rasters[fn][rows_in, cols_in] for fn in feat_names]
-        ).astype("float32")
+        # load_features() is aligned to `coords`, so the same mask selects it.
+        X_in = load_features()[inside]
         feat_mean = np.nanmean(X_in, axis=0).astype("float32")
         area_feat_mean = feat_mean
 
@@ -655,7 +676,7 @@ else:
 
         # Waterfall of the area's "mean pixel"
         with st.spinner("Computing the SHAP waterfall for the area's mean pixel..."):
-            fig_wf, expl_a = shap_waterfall(feat_mean, load_explainer())
+            fig_wf, expl_a = shap_waterfall(feat_mean)
         base_a = float(np.ravel(expl_a.base_values)[0])
         pred_a = base_a + float(np.sum(expl_a.values))
         fig_wf.axes[0].set_title(
@@ -680,26 +701,26 @@ else:
 # =============================================================================
 # WHAT-IF — HYPOTHETICAL PIXEL (one slider per variable → predicted LST)
 # =============================================================================
-# load_rf_model / load_explainer / MODEL_DIR are defined above (Area section),
+# load_rf_model / MODEL_DIR are defined above (Area section), because the area
+# waterfall uses the same model.
 # because the area waterfall uses the same explainer.
 
 @st.cache_resource
 def feature_stats():
     """Median/p1/p99 of each feature over the urban pixels (slider range).
 
-    Cached on disk: computing it requires loading the checkpoint
-    rasters (~2 GB) just to sample 20 thousand pixels, once.
+    Cached on disk: building it from the rasters is expensive, so the result is
+    written once to feature_stats.npy and shipped with the app.
     """
     if FEATURE_STATS_NPY.exists():
         saved = np.load(FEATURE_STATS_NPY)
         return saved[0], saved[1], saved[2]
 
-    r = load_rasters()
+    r = load_features()
     rng = np.random.default_rng(SEED)
     n = min(20_000, len(rows_full))
     idx = rng.choice(len(rows_full), size=n, replace=False)
-    rr, cc = rows_full[idx], cols_full[idx]
-    v = np.column_stack([r[fn][rr, cc] for fn in feat_names]).astype("float64")
+    v = r[idx].astype("float64")
     v = v[np.isfinite(v).all(axis=1)]
     stats = np.stack([np.median(v, axis=0),
                       np.percentile(v, 1, axis=0),
@@ -821,7 +842,7 @@ def what_if_panel():
     # ── SHAP waterfall of the hypothetical pixel ────────────────────────────
     st.markdown("**Waterfall SHAP — hypothetical pixel**")
     with st.spinner("Computing the SHAP decomposition..."):
-        fig_wf, expl_w = shap_waterfall(X_new[0], load_explainer())
+        fig_wf, expl_w = shap_waterfall(X_new[0])
     base_w = float(np.ravel(expl_w.base_values)[0])
     total_w = base_w + float(np.sum(expl_w.values))
     fig_wf.axes[0].set_title(
@@ -839,14 +860,34 @@ def what_if_panel():
 
 st.divider()
 st.subheader("🧪 What-if — hypothetical pixel")
-if not RF_MODEL_PATH.exists():
-    st.error(f"RF model not found: {RF_MODEL_PATH}")
+_MODEL_AVAILABLE = (RF_MODEL_LIGHT.exists() or RF_MODEL_LIGHT_XZ.exists()
+                    or RF_MODEL_PATH.exists())
+if not _MODEL_AVAILABLE:
+    st.error("RF model not found. Run 6_deploy/build_streamlit_artifacts.py "
+             f"to create {RF_MODEL_LIGHT_XZ.name}.")
 elif st.toggle("Show what-if sliders", value=False,
-               help="The first activation loads the feature rasters (~2 GB, ~1 min); "
-                    "after that the slider scale is cached on disk."):
+               help="Loads the Random Forest on first activation (~200 MB); "
+                    "the slider scale is cached on disk."):
     what_if_panel()
 
 st.divider()
-st.caption(f"{MODEL_NAME} | {n_features} features | base={base_val:.2f}°C | {len(coords):,} urban pixels")
+st.caption(
+    f"{MODEL_NAME} | {n_features} features | base={base_val:.2f}°C | "
+    f"{len(coords):,} urban pixels"
+)
+
+# Read from which artifact exists rather than from the model itself: loading
+# the forest just to count its trees would defeat the lazy @st.cache_resource.
+_DEPLOYED_TREES = (RF_N_ESTIMATORS_STREAMLIT
+                   if (RF_MODEL_LIGHT.exists() or RF_MODEL_LIGHT_XZ.exists())
+                   else RF_N_ESTIMATORS_RESEARCH)
+if _DEPLOYED_TREES != RF_N_ESTIMATORS_RESEARCH:
+    st.caption(
+        f"ℹ️ What-if and waterfalls use a **{_DEPLOYED_TREES}-tree** forest (of the "
+        f"{RF_N_ESTIMATORS_RESEARCH} behind the research results) so the app fits in "
+        "a free tier's memory; predictions differ by ~0.09 °C on average. The SHAP "
+        "layers and the aggregation table come from the full "
+        f"{RF_N_ESTIMATORS_RESEARCH}-tree field and are unaffected."
+    )
 
 print(f'now just run: streamlit run 5_shap_explorer/14_shap_explorer.py')
