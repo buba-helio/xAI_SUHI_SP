@@ -37,9 +37,12 @@ RF_DIR = Path("outputs") / "2_random_forest" / MODEL_NAME
 # Code — the only files the running app imports.
 CODE = [
     "config.py",
-    "requirements.txt",
     "5_shap_explorer/14_shap_explorer.py",
 ]
+
+# The app ships a narrower, fully-pinned requirement set than the research
+# pipeline; see the header of requirements-app.txt for why.
+REQUIREMENTS_SRC = "6_deploy/requirements-app.txt"
 
 # Data — vector inputs only (the LST raster is opened only when an overlay has
 # to be regenerated, which is prevented by shipping the overlays themselves,
@@ -81,11 +84,20 @@ __pycache__/
 """
 
 
+def _force_remove(func, path, _exc):
+    """rmtree handler: clear the read-only bit and retry (Windows)."""
+    import os
+    import stat
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-    missing = [p for p in CODE + DATA + RESULTS if not (ROOT / p).exists()]
+    missing = [p for p in CODE + DATA + RESULTS + [REQUIREMENTS_SRC]
+               if not (ROOT / p).exists()]
     if missing:
         print("Missing inputs — aborting:")
         for m in missing:
@@ -93,8 +105,17 @@ def main():
         raise SystemExit(1)
 
     if DEST.exists():
-        shutil.rmtree(DEST)
-    DEST.mkdir(parents=True)
+        # Update the working tree in place: deleting .git would lose the deploy
+        # repo's history and Windows refuses to unlink read-only git objects.
+        for child in DEST.iterdir():
+            if child.name == ".git":
+                continue
+            if child.is_dir():
+                shutil.rmtree(child, onerror=_force_remove)
+            else:
+                child.unlink()
+    else:
+        DEST.mkdir(parents=True)
 
     total = 0
     for rel in CODE + DATA + RESULTS:
@@ -103,6 +124,10 @@ def main():
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
         total += src.stat().st_size
+
+    # requirements.txt at the repo root is what the host installs.
+    shutil.copy2(ROOT / REQUIREMENTS_SRC, DEST / "requirements.txt")
+    total += (DEST / "requirements.txt").stat().st_size
 
     (DEST / ".gitignore").write_text(DEPLOY_GITIGNORE, encoding="utf-8")
     (DEST / "README.md").write_text(

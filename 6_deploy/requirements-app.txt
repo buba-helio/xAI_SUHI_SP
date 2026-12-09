@@ -1,0 +1,33 @@
+# Runtime dependencies of the Streamlit explorer only.
+#
+# Deliberately narrower than the research requirements.txt at the repo root:
+# the pipeline also needs statsmodels et al., but installing those on the app
+# host only slows the build and widens the dependency graph.
+#
+# Everything transitive is pinned too. Left unpinned, pip resolves numba /
+# llvmlite / scipy against numpy==2.0.2 by backtracking through many releases,
+# which on Streamlit Cloud turns a 3-minute install into a very long one.
+
+streamlit==1.67.0
+streamlit-folium==0.27.4
+folium==0.20.0
+
+numpy==2.0.2
+pandas==2.2.3
+scipy==1.15.1
+matplotlib==3.9.2
+pillow==11.0.0
+
+shapely==2.0.6
+pyproj==3.7.0
+pyogrio==0.10.0
+pyarrow==26.0.1
+geopandas==1.0.1
+rasterio==1.4.2
+
+scikit-learn==1.6.1
+shap==0.46.0
+
+# shap -> numba -> llvmlite: pinned so the resolver has nothing to search.
+numba==0.61.0
+llvmlite==0.44.0
